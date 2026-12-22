@@ -74,7 +74,7 @@ In our published pilots, agents with V.I.S.O.R. finished navigation tasks a few 
 
 - **Parse.** Tree-sitter extracts classes, functions, imports, and calls for nine languages.
 - **Store.** Symbols and edges go into a per-workspace SQLite database under `~/.visor/`, with a NetworkX dependency graph on top.
-- **Rank.** `build_context` classifies the question's intent, scores symbols by name match, same-file proximity, dependency hops, recency, and (optionally) embeddings, and attaches the reason behind each score.
+- **Rank.** `build_context` classifies the question's intent, searches names, docstrings, and code, adds files that the top hits import, scores symbols by search rank, name match, same-file proximity, dependency hops, recency, and (optionally) embeddings, and attaches the reason behind each score.
 - **Learn from you, if you want.** `visor feedback` records that a file was useful, irrelevant, or missing for a query, and nudges similar future queries in the same workspace. You can list or delete it at any time.
 
 More detail: [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md).
@@ -147,7 +147,7 @@ The Skill tells an agent to request V.I.S.O.R. context, treat the files, symbols
 
 ## Local-first and privacy
 
-- The index and dependency graph are stored locally, under `~/.visor/`.
+- The index and dependency graph are stored locally, under `~/.visor/`. The index includes the text of indexed symbols.
 - Lexical retrieval works offline and does not download a model.
 - Semantic mode is optional (`visor --retrieval-mode semantic` or `VISOR_RETRIEVAL_MODE=semantic`) and uses `all-MiniLM-L6-v2`, which may be downloaded on first use.
 - V.I.S.O.R. itself does not require uploading the whole repository to a hosted V.I.S.O.R. service. The MCP server speaks stdio.

@@ -8,9 +8,7 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 from pathlib import Path
-from typing import Any
 
 try:
     from benchmarks.context_coverage import context_files, score_gold_files
@@ -18,6 +16,10 @@ except ModuleNotFoundError:  # Direct script execution
     from context_coverage import context_files, score_gold_files
 
 FIXTURE = Path(__file__).with_name("fixtures") / "adversarial_repo"
+# Contexts recorded with V.I.S.O.R. 1.4.2. Later versions follow imports and do
+# retrieve the gold files, so regenerating them would no longer pose the miss that
+# this benchmark studies. ``retrieval_recall.py`` measures current retrieval.
+FROZEN_CONTEXTS = Path(__file__).with_name("contexts") / "adversarial"
 TASKS = [
     {
         "id": "hidden-invoice-rounding",
@@ -111,27 +113,6 @@ def _run(
     )
 
 
-def _json_output(value: str) -> dict[str, Any]:
-    start = value.find("{")
-    if start < 0:
-        raise ValueError("command did not emit a JSON object")
-    payload = json.loads(value[start:])
-    if not isinstance(payload, dict):
-        raise ValueError("command did not emit a JSON object")
-    return payload
-
-
-def _sanitize_context(value: Any, workspace: Path) -> Any:
-    """Replace fixture-specific absolute roots before contexts are preserved."""
-    if isinstance(value, dict):
-        return {key: _sanitize_context(item, workspace) for key, item in value.items()}
-    if isinstance(value, list):
-        return [_sanitize_context(item, workspace) for item in value]
-    if isinstance(value, str):
-        return value.replace(f"{workspace}{os.sep}", "")
-    return value
-
-
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workspace", type=Path, required=True)
@@ -170,17 +151,9 @@ def main() -> int:
             parser.error(f"fixture unexpectedly passes before patch: {task['id']}")
 
     args.contexts.mkdir(parents=True, exist_ok=True)
-    cli = [sys.executable, "-m", "visor.cli", "--workspace", str(workspace)]
-    retrieval_env = {**os.environ, "VISOR_RETRIEVAL_MODE": "lexical"}
-    _run([*cli, "index"], workspace, env=retrieval_env)
     for task in tasks:
-        completed = _run(
-            [*cli, "context", task["query"], "--skill", "bug-fixer", "--json"],
-            workspace,
-            env=retrieval_env,
-        )
-        context = _json_output(completed.stdout)
-        context = _sanitize_context(context, workspace)
+        frozen = FROZEN_CONTEXTS / f"{task['id']}.json"
+        context = json.loads(frozen.read_text(encoding="utf-8"))
         selected = context_files(context, workspace)
         coverage = score_gold_files(task["gold_files"], selected)
         selected_decoys = sorted(set(task["decoy_files"]) & set(selected))
@@ -206,6 +179,7 @@ def main() -> int:
                 "version": 2,
                 "benchmark": "adversarial-retrieval",
                 "retrieval_mode": "lexical",
+                "context_source": "frozen V.I.S.O.R. 1.4.2 contexts",
                 "fixture_revision": revision,
                 "tasks": tasks,
             },

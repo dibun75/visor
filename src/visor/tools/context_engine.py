@@ -9,7 +9,7 @@ Pipeline:
     User Query
         → Skill Resolution (optional strategy override)
         → Lexical Search (default) or Semantic Search (opt-in)
-        → Dependency Expansion (graph traversal)
+        → Dependency Expansion (imports of the top hits, merged by rank fusion)
         → Relevance Scoring (weighted multi-signal)
         → Explainable Reasoning (per-node justification)
         → Context Compression (token budget enforcement)
@@ -27,6 +27,8 @@ import networkx as nx
 
 from visor.db.client import db_client
 from visor.db.embeddings import embedder, semantic_enabled, retrieval_mode
+from visor.db.lexical import query_terms
+from visor.tools.fusion import expand_and_fuse
 
 # ---------------------------------------------------------------------------
 # Scoring weights (tunable intent profiles)
@@ -38,6 +40,10 @@ INTENT_PROFILES = {
     "REFACTOR": {"exact": 1.5, "same": 0.5, "embed": 0.3, "dep": 1.5, "recency": 0.1},
     "EXPLAIN": {"exact": 0.8, "same": 0.2, "embed": 1.5, "dep": 0.5, "recency": 0.0},
 }
+
+# Weight of the merged search/import rank. Without it, hits that share the other
+# signals would fall back to alphabetical order and lose their search ranking.
+RANK_WEIGHT = 1.0
 
 MAX_CONTEXT_TOKENS = 8_000  # Conservative budget to avoid overflows
 
@@ -148,7 +154,7 @@ def _generate_reasoning(
     signals: Dict[str, float], retrieval: str = "semantic"
 ) -> List[str]:
     """Generate human-readable reasoning for why a node was selected."""
-    lexical = retrieval == "lexical"
+    lexical = retrieval in ("lexical", "graph")
     reasons = []
     if signals.get("exact_match", 0) > 0:
         reasons.append("Matched query token in symbol name")
@@ -168,6 +174,8 @@ def _generate_reasoning(
         reasons.append("Reduced by prior developer feedback for a similar query")
     if not lexical and signals.get("embedding", 0) > 0:
         reasons.append(f"Semantic similarity (score: {signals['embedding']})")
+    if retrieval == "graph":
+        reasons.append("Imported by a top search hit")
     if reasons:
         return reasons
     return ["Lexical match"] if lexical else ["Baseline semantic match"]
@@ -191,6 +199,7 @@ def _score_node(
         embedding_sim   — inverted cosine distance in semantic mode; zero in lexical mode
         dependency_dist — inverse hop count from anchor file
         recency         — time-decayed modification freshness
+        rank            — position after merging search hits and import neighbors
     """
     name_lower = node["name"].lower()
     exact = 1.0 if any(t in name_lower for t in query_tokens) else 0.0
@@ -201,7 +210,8 @@ def _score_node(
     # Invert it so closer = higher score. Lexical hits have no vector distance;
     # a missing or placeholder distance must not become an embedding score.
     # Dropping that constant offset does not reorder lexical candidates.
-    if node.get("retrieval") == "lexical":
+    # Import neighbors were never compared with the query, so they have none either.
+    if node.get("retrieval") in ("lexical", "graph"):
         embedding_sim = 0.0
     else:
         raw_dist = node.get("distance", 1.0)
@@ -224,6 +234,7 @@ def _score_node(
         + weights["embed"] * embedding_sim
         + weights["dep"] * dep_score
         + weights.get("recency", 0.0) * recency
+        + RANK_WEIGHT * node.get("fusion", 0.0)
     )
 
     debug_signals = {
@@ -233,6 +244,7 @@ def _score_node(
         "embedding": round(weights["embed"] * embedding_sim, 4),
         "dependency": round(weights["dep"] * dep_score, 4),
         "recency": round(weights.get("recency", 0.0) * recency, 4),
+        "rank": round(RANK_WEIGHT * node.get("fusion", 0.0), 4),
     }
 
     return final_score, debug_signals
@@ -276,7 +288,7 @@ def build_context(
             skill_strategy = skill_data["strategy"]
 
     # 2. Intent is fixed before retrieval so feedback can use the same profile.
-    query_tokens = [token.lower() for token in query.split() if len(token) > 2]
+    query_tokens = [term.lower() for term in query_terms(query) if len(term) > 2]
     intent = _classify_intent(query)
     if skill_strategy:
         override_intent = skill_strategy.get("intent_override")
@@ -288,6 +300,8 @@ def build_context(
         candidates = db_client.search_similar(embedder.encode(query), limit=max_results)
     else:
         candidates = db_client.search_lexical(query, limit=max_results)
+
+    candidates = expand_and_fuse(db_client.conn, candidates, max_results)
 
     from visor.feedback import applicable_feedback, inject_missing_candidates
 
@@ -362,7 +376,12 @@ def build_context(
         score += adjustment
         signals["feedback"] = round(adjustment, 4)
         signals["final"] = round(score, 4)
-        scored.append({**node, "relevance_score": round(score, 4)})
+        scored.append(
+            {
+                **{key: value for key, value in node.items() if key != "fusion"},
+                "relevance_score": round(score, 4),
+            }
+        )
         node_id = str(node.get("id", "unknown"))
         debug_scores[node_id] = signals
         debug_reasoning[node_id] = _generate_reasoning(

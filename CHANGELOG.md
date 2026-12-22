@@ -2,6 +2,14 @@
 
 All notable changes to V.I.S.O.R. will be documented in this file.
 
+## [Unreleased]
+
+- Lexical search now covers the source code of each symbol, not only its path, name, and docstring. `camelCase` names match as separate words, words are stemmed, common English words are ignored, and the location of the workspace on disk no longer affects matches.
+- `build_context` now adds symbols from files that the top three hit files import, merged by reciprocal rank fusion, so it can surface a cause that shares no words with the query. These carry the reason `Imported by a top search hit`. Search rank now counts in the final score; ties used to fall back to alphabetical order.
+- **Index rebuild:** the index format changed. The MCP server rebuilds it automatically; terminal users should run `visor index` once. The local index is larger because it now stores symbol source text under `~/.visor/`.
+- Added `benchmarks/retrieval_recall.py`, a retrieval-only recall check with regression floors in the test suite. Mean gold-file recall in the first five files rose from 0.51 to 0.71 on the 12 pilot tasks and from 0 to 1.0 on the four adversarial tasks. Both suites are small, and neither measures patch correctness.
+- The adversarial benchmark now uses its published 1.4.2 contexts, because current retrieval finds the files that the benchmark needs to be missing.
+
 ## [1.5.0] — 2026-11-28
 
 V.I.S.O.R. 1.5.0 adds one-command client setup (`visor install` / `visor uninstall`) and a shareable dependency map (`visor map`), and drops Python 3.10. Upgrade with `uv tool upgrade visor-mcp` or `pip install -U visor-mcp`.

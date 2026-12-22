@@ -78,6 +78,7 @@ def index_file(file_path: str, skip_changelog: bool = False):
         logger.debug("Cache hit — skipping %s", file_path)
         return
 
+    source_lines = Path(file_path).read_text("utf-8", errors="replace").split("\n")
     nodes = []
     for node in result.nodes:
         vector = (
@@ -93,6 +94,7 @@ def index_file(file_path: str, skip_changelog: bool = False):
                 "vector": vector,
                 "start_line": node.start_line,
                 "end_line": node.end_line,
+                "body": "\n".join(source_lines[node.start_line - 1 : node.end_line]),
             }
         )
 
