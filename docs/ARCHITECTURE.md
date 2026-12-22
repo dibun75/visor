@@ -158,6 +158,9 @@ Symbols, imports, and call names are extracted
 Lexical mode updates SQLite FTS5; semantic mode also embeds nodes
         ↓
 Nodes, index metadata, and verified graph edges are committed
+        ↓
+After a full scan, calls whose name has exactly one defining file
+are linked to it; ambiguous names stay unresolved
 ```
 
 ### Query Pipeline

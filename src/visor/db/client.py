@@ -293,6 +293,19 @@ class VectorDBClient:
             )
         """)
 
+        # Without these, indexing each file scans every symbol and edge so far.
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_code_nodes_name "
+            "ON code_nodes (name, file_path)"
+        )
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_code_nodes_file ON code_nodes (file_path)"
+        )
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_edges_target "
+            "ON edges (to_node, relation_type)"
+        )
+
         cursor.execute(f"""
             CREATE VIRTUAL TABLE IF NOT EXISTS vec_code_nodes USING vec0(
                 embedding float[{EMBEDDING_DIM}]
@@ -919,38 +932,39 @@ class VectorDBClient:
         resolved = 0
         with self._lock:
             cursor = self.spoke_conn.cursor()
-            rows = cursor.execute(
-                """
-                SELECT id, from_node, target_symbol
-                FROM edges
-                WHERE relation_type = 'CALLS' AND resolution = 'unresolved'
-                """
-            ).fetchall()
-            for edge_id, source_file, symbol in rows:
-                matches = cursor.execute(
+            try:
+                cursor.execute("BEGIN IMMEDIATE")
+                rows = cursor.execute(
                     """
-                    SELECT DISTINCT file_path FROM code_nodes
-                    WHERE name = ? AND file_path != ?
-                    """,
-                    (symbol, source_file),
+                    SELECT e.id, MIN(n.file_path)
+                    FROM edges e
+                    JOIN code_nodes n
+                      ON n.name = e.target_symbol AND n.file_path != e.from_node
+                    WHERE e.relation_type = 'CALLS' AND e.resolution = 'unresolved'
+                    GROUP BY e.id
+                    HAVING COUNT(DISTINCT n.file_path) = 1
+                    ORDER BY e.id
+                    """
                 ).fetchall()
-                targets = sorted({match[0] for match in matches})
-                if len(targets) != 1:
-                    continue
-                cursor.execute(
-                    """
-                    UPDATE OR IGNORE edges
-                    SET to_node = ?, resolution = 'internal'
-                    WHERE id = ?
-                    """,
-                    (targets[0], edge_id),
-                )
-                if cursor.rowcount:
-                    resolved += 1
-                else:
-                    cursor.execute("DELETE FROM edges WHERE id = ?", (edge_id,))
+                for edge_id, target in rows:
+                    cursor.execute(
+                        """
+                        UPDATE OR IGNORE edges
+                        SET to_node = ?, resolution = 'internal'
+                        WHERE id = ?
+                        """,
+                        (target, edge_id),
+                    )
+                    if cursor.rowcount:
+                        resolved += 1
+                    else:
+                        cursor.execute("DELETE FROM edges WHERE id = ?", (edge_id,))
+                cursor.execute("COMMIT")
+            except Exception:
+                if self.spoke_conn.in_transaction:
+                    cursor.execute("ROLLBACK")
+                raise
             if resolved:
-                self.spoke_conn.commit()
                 self.graph_revision += 1
         return resolved
 

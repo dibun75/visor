@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import threading
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -89,8 +90,42 @@ def _raw_path_variants(
     return variants
 
 
+class SourceListing:
+    """Source files under a workspace, walked once and matched by path suffix.
+
+    Most imports name external packages, so they miss every direct lookup and need
+    this fallback. Share one listing across a scan instead of walking per import.
+    """
+
+    def __init__(self, workspace_root: str | os.PathLike[str]):
+        self._root = Path(workspace_root).resolve()
+        self._files: list[tuple[str, Path]] | None = None
+        self._matches: dict[str, list[Path]] = {}
+        self._lock = threading.Lock()
+
+    def ending_with(self, suffix: str) -> list[Path]:
+        """Return files whose relative path, minus extension, ends in ``suffix``."""
+        with self._lock:
+            if self._files is None:
+                self._files = [
+                    (path.relative_to(self._root).with_suffix("").as_posix(), path)
+                    for path in self._root.rglob("*")
+                    if path.suffix.lower() in SOURCE_EXTENSIONS and path.is_file()
+                ]
+            if suffix not in self._matches:
+                self._matches[suffix] = [
+                    path.resolve()
+                    for relative, path in self._files
+                    if relative.endswith(suffix)
+                ]
+            return self._matches[suffix]
+
+
 def resolve_import_target(
-    source_file: str, raw_target: str, workspace_root: str
+    source_file: str,
+    raw_target: str,
+    workspace_root: str,
+    sources: SourceListing | None = None,
 ) -> list[str]:
     """Resolve an import/include to canonical workspace files, if possible."""
     source = Path(source_file).resolve()
@@ -106,20 +141,10 @@ def resolve_import_target(
             raw.replace("::", "/").replace(".", "/"),
             "/".join(raw.replace("::", "/").split("/")[-2:]),
         }
-        for candidate in root.rglob("*"):
-            if (
-                not candidate.is_file()
-                or candidate.suffix.lower() not in SOURCE_EXTENSIONS
-            ):
-                continue
-            relative = candidate.relative_to(root).as_posix()
-            relative_without_extension = relative[: -len(candidate.suffix)]
-            if any(
-                relative_without_extension.endswith(suffix)
-                for suffix in suffixes
-                if suffix
-            ):
-                matches.append(candidate.resolve())
+        sources = sources or SourceListing(root)
+        for suffix in suffixes:
+            if suffix:
+                matches.extend(sources.ending_with(suffix))
 
     unique = sorted(
         {
@@ -151,8 +176,15 @@ def normalize_edges(
     parser_edges: Iterable[dict[str, str]],
     workspace_root: str,
     db_client: Any,
+    sources: SourceListing | None = None,
+    defer_calls: bool = False,
 ) -> list[dict[str, str]]:
-    """Return canonical edge rows with explicit resolution metadata."""
+    """Return canonical edge rows with explicit resolution metadata.
+
+    ``defer_calls`` leaves calls unresolved for ``resolve_call_edges``, which can
+    only tell whether a name is unambiguous once every file is indexed.
+    """
+    sources = sources or SourceListing(workspace_root)
     source = canonical_file(source_file)
     normalized: list[dict[str, str]] = []
     seen: set[tuple[str, str, str, str, str, str]] = set()
@@ -165,21 +197,24 @@ def normalize_edges(
         ambiguous = False
 
         if relation == "IMPORTS":
-            candidates = resolve_import_target(source, raw_target, workspace_root)
+            candidates = resolve_import_target(
+                source, raw_target, workspace_root, sources
+            )
             if len(candidates) == 1:
                 targets = candidates
             elif len(candidates) > 1:
                 ambiguous = True
         elif relation == "CALLS":
             target_symbol = raw_target
-            rows = db_client.conn.execute(
-                "SELECT DISTINCT file_path FROM code_nodes "
-                "WHERE name = ? AND file_path != ?",
-                (raw_target, source),
-            ).fetchall()
-            candidates = sorted({canonical_file(row[0]) for row in rows})
-            if len(candidates) == 1:
-                targets = candidates
+            if not defer_calls:
+                rows = db_client.conn.execute(
+                    "SELECT DISTINCT file_path FROM code_nodes "
+                    "WHERE name = ? AND file_path != ?",
+                    (raw_target, source),
+                ).fetchall()
+                candidates = sorted({canonical_file(row[0]) for row in rows})
+                if len(candidates) == 1:
+                    targets = candidates
 
         if targets:
             for target in targets:
