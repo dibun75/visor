@@ -19,6 +19,8 @@ Four hidden-cause fixes, three repeats, Codex and Claude Code, native and V.I.S.
 
 Claude Code recovered the omitted causal file in all 12 V.I.S.O.R. runs. Codex recovered it in 8/12 V.I.S.O.R. runs; four Codex V.I.S.O.R. runs made behaviorally plausible edits in the decoy file instead. Codex also made three wrong-location edits without V.I.S.O.R. The one-run correctness difference is not evidence of a real advantage or disadvantage: this is a small synthetic suite, and the five discordant Codex pairs split 3 native-only to 2 V.I.S.O.R.-only. The result shows the failure mode exists and must be measured; it does not establish that focused context generally helps or hurts correctness.
 
+This run used contexts from version 1.4.2. Later versions also follow the imports of the top hits, which retrieves the causal file in all four tasks. That is a [retrieval check](./benchmarks/README.md#retrieval-recall) on a tiny fixture; the agents have not been rerun.
+
 ## Patch correctness, 31 October 2026
 
 Three seeded fixes, three repeats, Codex and Claude Code, native and V.I.S.O.R., 36 paired cells. Every cell had its own detached worktree. A check command scored the patch after the agent. Deltas are V.I.S.O.R. minus native. Full figures: [`benchmarks/results/v1.2.1-patch-pilot-summary.json`](./benchmarks/results/v1.2.1-patch-pilot-summary.json).

@@ -158,6 +158,9 @@ Symbols, imports, and call names are extracted
 Lexical mode updates SQLite FTS5; semantic mode also embeds nodes
         ↓
 Nodes, index metadata, and verified graph edges are committed
+        ↓
+After a full scan, calls whose name has exactly one defining file
+are linked to it; ambiguous names stay unresolved
 ```
 
 ### Query Pipeline
@@ -167,7 +170,9 @@ CLI or MCP query
         ↓
 SQLite FTS5 search (default) or sqlite-vec search (semantic opt-in)
         ↓
-Dependency expansion and multi-signal scoring
+Symbols from files imported by the top 3 hit files are added
+        ↓
+Reciprocal rank fusion merges both lists, then multi-signal scoring
         ↓
 Explicit workspace feedback adjustment, when applicable
         ↓
@@ -260,6 +265,9 @@ Directed dependency relationships between files.
 | `to_node` | TEXT | Target module or file path |
 | `relation_type` | TEXT | e.g. `IMPORTS`, `CALLS`, `INHERITS` |
 
+#### `fts_code_nodes` (virtual — FTS5)
+BM25 index with one row per `code_nodes` row, using the `porter unicode61` tokenizer. Columns, with their ranking weights: workspace-relative `file_path` (2), `name` (4), `docstring` (2), and `body` (1), the symbol's source text capped at 64,000 characters. `camelCase` is split into words before indexing. See `src/visor/db/lexical.py`.
+
 #### `vec_code_nodes` (virtual — sqlite-vec)
 Stores 384-dimensional float embeddings for ANN search.
 
@@ -344,7 +352,7 @@ self.model = SentenceTransformer("BAAI/bge-small-en-v1.5")
 
 Located in `src/visor/tools/context_engine.py`.
 
-The `build_context(query, skill_name?)` function applies a weighted 5-signal formula to rank candidates returned by the active retrieval backend:
+The `build_context(query, skill_name?)` function merges the hits of the active retrieval backend with symbols from files that the top three hit files import, then applies a weighted 6-signal formula:
 
 ```
 score =
@@ -353,8 +361,11 @@ score =
   W_embed   × embedding_similarity (semantic mode only; zero in lexical mode)
   W_dep     × dependency_proximity (1 / (1 + hop_count))
   W_recency × file_recency         (time-decayed modification freshness)
+  + merged_rank                    (reciprocal rank fusion score, best = 1.0)
   + feedback_adjustment
 ```
+
+Import neighbors exist because a search cannot find a file that shares no words with the query. Symbols that the importing file calls come first, with at most two per file and a quarter of the results overall. The two lists are merged by reciprocal rank fusion, which sums `1 / (60 + rank)` and uses no model. See `src/visor/tools/fusion.py`.
 
 `feedback_adjustment` is 0 unless an explicit feedback record matches. A match requires Jaccard token overlap of at least 0.6, the same intent, and a file that still exists inside the workspace. Useful and missing verdicts add at most `+0.35`; irrelevant subtracts at most `0.35`. The value is multiplied by `0.5 ** (age_days / 30)`. One record is kept per workspace, normalized query, and project-relative file. Feedback is not an import or call edge. On a tie, ordering continues by file path, symbol name, and node id.
 
@@ -413,7 +424,7 @@ The HUD telemetry panel shows:
 - **No network proxy**: V.I.S.O.R. does not intercept your IDE's outbound AI requests.
 - **No OAuth access**: Your Google or GitHub tokens are never touched.
 - **stdio-only**: The MCP server communicates exclusively over stdin/stdout — no open ports.
-- **Local index**: `~/.visor/` is not uploaded by V.I.S.O.R. to a hosted V.I.S.O.R. service. Retrieved snippets still go to the configured coding agent under that provider's policies. Semantic mode may download `all-MiniLM-L6-v2`.
+- **Local index**: `~/.visor/` is not uploaded by V.I.S.O.R. to a hosted V.I.S.O.R. service. It includes the text of indexed symbols, so protect it like the source code. Retrieved snippets still go to the configured coding agent under that provider's policies. Semantic mode may download `all-MiniLM-L6-v2`.
 
 ---
 

@@ -12,6 +12,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 from typing import Optional, Set
 
@@ -28,7 +29,11 @@ from visor.db.client import db_client
 from visor.db.embeddings import embedder, semantic_enabled
 from visor.parser.treesitter import ast_parser, _EXT_MAP
 
-from visor.parser.dependencies import canonical_file, normalize_edges
+from visor.parser.dependencies import (
+    SourceListing,
+    canonical_file,
+    normalize_edges,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -65,8 +70,18 @@ def _log_file_change(conn: sqlite3.Connection, file_path: str):
 # ---------------------------------------------------------------------------
 
 
-def index_file(file_path: str, skip_changelog: bool = False):
-    """Atomically replace one file's symbols, vectors, and dependency edges."""
+def index_file(
+    file_path: str,
+    skip_changelog: bool = False,
+    *,
+    sources: SourceListing | None = None,
+    defer_calls: bool = False,
+):
+    """Atomically replace one file's symbols, vectors, and dependency edges.
+
+    A workspace scan passes a shared ``sources`` listing and sets ``defer_calls``,
+    then resolves all call edges once at the end.
+    """
     file_path = canonical_file(file_path)
     result = ast_parser.parse_file(file_path)
     if result.error:
@@ -78,6 +93,7 @@ def index_file(file_path: str, skip_changelog: bool = False):
         logger.debug("Cache hit — skipping %s", file_path)
         return
 
+    source_lines = Path(file_path).read_text("utf-8", errors="replace").split("\n")
     nodes = []
     for node in result.nodes:
         vector = (
@@ -93,6 +109,7 @@ def index_file(file_path: str, skip_changelog: bool = False):
                 "vector": vector,
                 "start_line": node.start_line,
                 "end_line": node.end_line,
+                "body": "\n".join(source_lines[node.start_line - 1 : node.end_line]),
             }
         )
 
@@ -102,6 +119,8 @@ def index_file(file_path: str, skip_changelog: bool = False):
         parser_edges=result.edges,
         workspace_root=workspace_root,
         db_client=db_client,
+        sources=sources,
+        defer_calls=defer_calls,
     )
     db_client.replace_file_index(
         file_path=file_path,
@@ -109,7 +128,8 @@ def index_file(file_path: str, skip_changelog: bool = False):
         nodes=nodes,
         edges=edges,
     )
-    db_client.resolve_call_edges()
+    if not defer_calls:
+        db_client.resolve_call_edges()
 
     if not skip_changelog:
         _log_file_change(db_client.conn, file_path)
@@ -176,17 +196,21 @@ def index_workspace(root: str, open_files: Optional[list] = None):
     sorted_files = sorted(all_files, key=_priority)
     logger.info(f"Progressive workspace scan: {len(sorted_files)} files (root={root})")
 
+    index_one = partial(
+        index_file, skip_changelog=True, sources=SourceListing(root), defer_calls=True
+    )
+
     # Phase 1: index open + recent files synchronously (instant context)
     priority_files = [f for f in sorted_files if _priority(f) < 2]
     for f in priority_files:
-        index_file(str(f), skip_changelog=True)
+        index_one(str(f))
 
     # Phase 2: index the rest in parallel
     rest = [f for f in sorted_files if _priority(f) == 2]
     failures = []
     if rest:
         with ThreadPoolExecutor(max_workers=INDEX_WORKERS) as pool:
-            futures = {pool.submit(index_file, str(f), True): f for f in rest}
+            futures = {pool.submit(index_one, str(f)): f for f in rest}
             done, total = 0, len(rest)
             for future in as_completed(futures):
                 done += 1

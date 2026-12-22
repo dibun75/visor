@@ -10,9 +10,11 @@ V.I.S.O.R. (**V**isual **I**ntelligence **S**ystem for **O**rchestrated **R**eas
 
 ### How does retrieval work?
 
-Lexical retrieval is the default. It searches symbol names and docstrings with SQLite FTS5 and does not download a model.
+Lexical retrieval is the default. It ranks symbols with SQLite FTS5 (BM25) over file paths, symbol names, docstrings, and the code itself, and does not download a model. `camelCase` and `snake_case` names match as separate words, and common English words in a question are ignored.
 
-The context scorer can combine the retrieval hit with symbol-name overlap, same-file proximity, dependency distance, and file recency. Semantic similarity is used when retrieval mode is `semantic`. That mode is optional and requires the `semantic` extra.
+A search only finds symbols that share words with the question, so `build_context` also adds symbols from files that the top three matching files import. They take at most a quarter of the results and carry the reason `Imported by a top search hit`.
+
+The context scorer combines the retrieval rank with symbol-name overlap, same-file proximity, dependency distance, and file recency. Semantic similarity is used when retrieval mode is `semantic`. That mode is optional and requires the `semantic` extra.
 
 Explicit feedback is separate. `visor feedback` or `record_context_feedback` stores a useful, irrelevant, or missing verdict. V.I.S.O.R. can apply that local record to a later query when the token overlap is at least 0.6 and the intent matches. The ranking change is capped at ±0.35 before decay, halves every 30 days, and is shown in the retrieval reason. It does not change the dependency graph or agent memory.
 
@@ -48,7 +50,7 @@ V.I.S.O.R. uses Tree-sitter for AST parsing, so adding new languages is straight
 
 ### Is my code sent to any server?
 
-The index and graph stay in local SQLite databases under `~/.visor/`. Lexical retrieval works offline. Semantic mode is optional and may download `all-MiniLM-L6-v2` on first use.
+The index and graph stay in local SQLite databases under `~/.visor/`. The index includes the text of indexed symbols, so treat `~/.visor/` like the source code itself. Lexical retrieval works offline. Semantic mode is optional and may download `all-MiniLM-L6-v2` on first use.
 
 V.I.S.O.R. does not upload the repository to a hosted V.I.S.O.R. service. The MCP server uses stdio. Snippets you pass to Codex, Claude Code, or another configured agent are subject to that provider's policies. The optional HUD can open a local dev-server or SSH forward port; that is separate from the MCP server.
 

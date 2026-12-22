@@ -6,9 +6,12 @@ import os
 import hashlib
 import threading
 import struct
+from pathlib import Path
 from typing import List, Dict, Any, Optional
 
-INDEX_SCHEMA_VERSION = 3
+from visor.db.lexical import fts_match_expression, index_name, index_text
+
+INDEX_SCHEMA_VERSION = 4
 EMBEDDING_DIM = 384  # Configurable to specific embedding size (e.g. all-MiniLM-L6-v2)
 
 VISOR_HOME = os.path.abspath(
@@ -290,25 +293,53 @@ class VectorDBClient:
             )
         """)
 
+        # Without these, indexing each file scans every symbol and edge so far.
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_code_nodes_name "
+            "ON code_nodes (name, file_path)"
+        )
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_code_nodes_file ON code_nodes (file_path)"
+        )
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_edges_target "
+            "ON edges (to_node, relation_type)"
+        )
+
         cursor.execute(f"""
             CREATE VIRTUAL TABLE IF NOT EXISTS vec_code_nodes USING vec0(
                 embedding float[{EMBEDDING_DIM}]
             )
         """)
 
+        fts_columns = [
+            row[1] for row in cursor.execute("PRAGMA table_info(fts_code_nodes)")
+        ]
+        if fts_columns and "body" not in fts_columns:
+            # Older indexes covered names and docstrings only. Names stay
+            # searchable below; bodies return when the files are re-indexed.
+            cursor.execute("DROP TABLE fts_code_nodes")
         cursor.execute("""
             CREATE VIRTUAL TABLE IF NOT EXISTS fts_code_nodes USING fts5(
-                file_path, name, docstring
+                file_path, name, docstring, body,
+                tokenize = 'porter unicode61'
             )
         """)
         fts_count = cursor.execute("SELECT COUNT(*) FROM fts_code_nodes").fetchone()[0]
         node_count = cursor.execute("SELECT COUNT(*) FROM code_nodes").fetchone()[0]
         if fts_count != node_count:
             cursor.execute("DELETE FROM fts_code_nodes")
-            cursor.execute("""
-                INSERT INTO fts_code_nodes(rowid, file_path, name, docstring)
-                SELECT id, file_path, name, COALESCE(docstring, '') FROM code_nodes
-            """)
+            rows = cursor.execute(
+                "SELECT id, file_path, name, docstring FROM code_nodes"
+            ).fetchall()
+            cursor.executemany(
+                "INSERT INTO fts_code_nodes(rowid, file_path, name, docstring, body) "
+                "VALUES (?, ?, ?, ?, '')",
+                [
+                    (node_id, self._fts_path(path), index_name(name), docstring or "")
+                    for node_id, path, name, docstring in rows
+                ],
+            )
 
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS indexed_files (
@@ -802,8 +833,15 @@ class VectorDBClient:
                     )
                     node_id = cursor.lastrowid
                     cursor.execute(
-                        "INSERT INTO fts_code_nodes(rowid, file_path, name, docstring) VALUES (?, ?, ?, ?)",
-                        (node_id, file_path, node["name"], node["docstring"] or ""),
+                        "INSERT INTO fts_code_nodes(rowid, file_path, name, docstring, body) "
+                        "VALUES (?, ?, ?, ?, ?)",
+                        (
+                            node_id,
+                            self._fts_path(file_path),
+                            index_name(node["name"]),
+                            node["docstring"] or "",
+                            index_text(node.get("body") or ""),
+                        ),
                     )
                     if node.get("vector") is not None:
                         cursor.execute(
@@ -894,38 +932,39 @@ class VectorDBClient:
         resolved = 0
         with self._lock:
             cursor = self.spoke_conn.cursor()
-            rows = cursor.execute(
-                """
-                SELECT id, from_node, target_symbol
-                FROM edges
-                WHERE relation_type = 'CALLS' AND resolution = 'unresolved'
-                """
-            ).fetchall()
-            for edge_id, source_file, symbol in rows:
-                matches = cursor.execute(
+            try:
+                cursor.execute("BEGIN IMMEDIATE")
+                rows = cursor.execute(
                     """
-                    SELECT DISTINCT file_path FROM code_nodes
-                    WHERE name = ? AND file_path != ?
-                    """,
-                    (symbol, source_file),
+                    SELECT e.id, MIN(n.file_path)
+                    FROM edges e
+                    JOIN code_nodes n
+                      ON n.name = e.target_symbol AND n.file_path != e.from_node
+                    WHERE e.relation_type = 'CALLS' AND e.resolution = 'unresolved'
+                    GROUP BY e.id
+                    HAVING COUNT(DISTINCT n.file_path) = 1
+                    ORDER BY e.id
+                    """
                 ).fetchall()
-                targets = sorted({match[0] for match in matches})
-                if len(targets) != 1:
-                    continue
-                cursor.execute(
-                    """
-                    UPDATE OR IGNORE edges
-                    SET to_node = ?, resolution = 'internal'
-                    WHERE id = ?
-                    """,
-                    (targets[0], edge_id),
-                )
-                if cursor.rowcount:
-                    resolved += 1
-                else:
-                    cursor.execute("DELETE FROM edges WHERE id = ?", (edge_id,))
+                for edge_id, target in rows:
+                    cursor.execute(
+                        """
+                        UPDATE OR IGNORE edges
+                        SET to_node = ?, resolution = 'internal'
+                        WHERE id = ?
+                        """,
+                        (target, edge_id),
+                    )
+                    if cursor.rowcount:
+                        resolved += 1
+                    else:
+                        cursor.execute("DELETE FROM edges WHERE id = ?", (edge_id,))
+                cursor.execute("COMMIT")
+            except Exception:
+                if self.spoke_conn.in_transaction:
+                    cursor.execute("ROLLBACK")
+                raise
             if resolved:
-                self.spoke_conn.commit()
                 self.graph_revision += 1
         return resolved
 
@@ -1120,23 +1159,34 @@ class VectorDBClient:
             for r in cursor.fetchall()
         ]
 
-    def search_lexical(self, query: str, limit: int = 5) -> List[Dict[str, Any]]:
-        """Search symbol names and docstrings with SQLite FTS5, offline."""
-        import re
+    def _fts_path(self, file_path: str) -> str:
+        """Index paths relative to the workspace.
 
-        terms = re.findall(r"[A-Za-z0-9_]+", query)
-        if not terms:
+        The absolute prefix is shared by every file, so its words would match
+        everything and say nothing.
+        """
+        if self.workspace_root:
+            try:
+                return str(Path(file_path).relative_to(self.workspace_root))
+            except ValueError:
+                pass
+        return file_path
+
+    def search_lexical(self, query: str, limit: int = 5) -> List[Dict[str, Any]]:
+        """Rank symbols by BM25 over paths, names, docstrings, and code, offline."""
+        fts_query = fts_match_expression(query)
+        if not fts_query:
             return []
-        fts_query = " OR ".join(f'"{term}"' for term in terms)
         cursor = self.spoke_conn.cursor()
         cursor.execute(
             """
             SELECT n.id, n.file_path, n.node_type, n.name, n.docstring,
-                   n.start_line, n.end_line, bm25(fts_code_nodes) AS rank
+                   n.start_line, n.end_line,
+                   bm25(fts_code_nodes, 2.0, 4.0, 2.0, 1.0) AS rank
             FROM fts_code_nodes
             JOIN code_nodes n ON fts_code_nodes.rowid = n.id
             WHERE fts_code_nodes MATCH ?
-            ORDER BY rank
+            ORDER BY rank, n.file_path, n.start_line, n.id
             LIMIT ?
             """,
             (fts_query, limit),
