@@ -62,6 +62,8 @@ The **Context Intelligence Engine**. Builds a ranked, token-budget-aware context
 | `query` | string | ✅ | Natural language description of the task or question |
 | `skill` | string | ❌ | Skill name to apply strategy overrides (e.g. `"bug-fixer"`) |
 
+Files imported by the top hits are added as candidates, up to a quarter of the results. These have `"retrieval": "graph"` and the reason `Imported by a top search hit`.
+
 **Returns**: JSON object. The sample shows the field shape. Paths, scores, and token estimates are placeholders, not a recorded run from this repository.
 
 ```json
@@ -129,7 +131,7 @@ Where weights are determined by the active intent profile (DEFAULT / BUG_FIX / R
 
 ### `search_codebase`
 
-Searches indexed nodes with the active retrieval mode. The default is SQLite FTS5 over symbol names and docstrings. Semantic mode uses the optional embedding model and returns vector distances.
+Searches indexed nodes with the active retrieval mode. The default is SQLite FTS5 (BM25) over file paths, symbol names, docstrings, and symbol source code. Semantic mode uses the optional embedding model and returns vector distances.
 
 **Parameters**:
 

@@ -63,9 +63,12 @@ ready, `visor map` indexes the workspace first.
 
 ## Retrieval modes
 
-Lexical retrieval is the default. It indexes symbol names and docstrings with
-SQLite FTS5, has no model dependency, and is suitable for offline and headless
-use.
+Lexical retrieval is the default. It indexes file paths, symbol names,
+docstrings, and symbol source code with SQLite FTS5, has no model dependency, and
+is suitable for offline and headless use.
+
+After upgrading from 1.5.0 or earlier, run `visor index` once. Until then, an old
+index only matches paths, names, and docstrings. The MCP server rebuilds it by itself.
 
 ```bash
 visor --retrieval-mode lexical index

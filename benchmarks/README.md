@@ -99,6 +99,29 @@ python benchmarks/analyze.py \
   --output benchmarks/results/v1.2.0-diagnostic-pilot-summary.json
 ```
 
+## Retrieval recall
+
+`retrieval_recall.py` checks retrieval alone, without calling an agent. It indexes
+the pilot and adversarial task projects and reports how many gold files appear in
+the first three files, the first five, and the whole context:
+
+```bash
+python benchmarks/retrieval_recall.py
+```
+
+| Suite | Version | First 3 | First 5 | Whole context |
+| --- | --- | ---: | ---: | ---: |
+| Pilot, 12 tasks | 1.5.0 | 0.40 | 0.51 | 0.76 |
+| Pilot, 12 tasks | Unreleased | 0.54 | 0.71 | 0.88 |
+| Adversarial, 4 tasks | 1.5.0 | 0.00 | 0.00 | 0.00 |
+| Adversarial, 4 tasks | Unreleased | 1.00 | 1.00 | 1.00 |
+
+Read these as a regression check, not as evidence that agents fix more bugs. The
+pilot suite indexes this repository, so its numbers move with the code. The
+adversarial project is tiny and every gold file is one import away from a decoy,
+which is the case that import expansion handles. `tests/test_retrieval_recall.py`
+enforces a floor for both.
+
 ## Adversarial retrieval benchmark
 
 `prepare_adversarial_pilot.py` creates four hidden-cause bug-fix tasks. For
@@ -137,7 +160,9 @@ python benchmarks/analyze.py /tmp/visor-adversarial/results/*.json \
 ```
 
 The committed contexts under `benchmarks/contexts/adversarial` are sanitized
-reference artifacts. Regenerate and compare them before a live run. The
+reference artifacts recorded with V.I.S.O.R. 1.4.2, and preparation copies them
+instead of generating new ones. Later versions follow imports and do retrieve the
+causal files, so fresh contexts would no longer pose this miss. The
 published 48-cell run used seed `20261102`, Codex `gpt-5.6-sol` with CLI
 `0.152.0`, and Claude Code `claude-sonnet-5-5` with CLI `2.1.316` (`--model
 sonnet`). Its sanitized scored records are in
