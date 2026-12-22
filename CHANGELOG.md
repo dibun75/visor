@@ -2,7 +2,9 @@
 
 All notable changes to V.I.S.O.R. will be documented in this file.
 
-## [Unreleased]
+## [1.6.0] — 2026-12-22
+
+V.I.S.O.R. 1.6.0 searches the code itself instead of only names and docstrings, follows imports to related files, and indexes large repositories much faster. Version 1.5.0 was prepared but never published, so upgrading from 1.4.2 also brings everything listed under 1.5.0: `visor install`, `visor map`, and the move to Python 3.11 or newer. Upgrade with `uv tool upgrade visor-mcp` or `pip install -U visor-mcp`, then run `visor index` once in each project you use from the terminal.
 
 - Lexical search now covers the source code of each symbol, not only its path, name, and docstring. `camelCase` names match as separate words, words are stemmed, common English words are ignored, and the location of the workspace on disk no longer affects matches.
 - `build_context` now adds symbols from files that the top three hit files import, merged by reciprocal rank fusion, so it can surface a cause that shares no words with the query. These carry the reason `Imported by a top search hit`. Search rank now counts in the final score; ties used to fall back to alphabetical order.
@@ -11,8 +13,9 @@ All notable changes to V.I.S.O.R. will be documented in this file.
 - A full scan no longer links a call to one definition when several files define that name. The result used to depend on the order in which files were indexed.
 - Added `benchmarks/retrieval_recall.py`, a retrieval-only recall check with regression floors in the test suite. Mean gold-file recall in the first five files rose from 0.51 to 0.71 on the 12 pilot tasks and from 0 to 1.0 on the four adversarial tasks. Both suites are small, and neither measures patch correctness.
 - The adversarial benchmark now uses its published 1.4.2 contexts, because current retrieval finds the files that the benchmark needs to be missing.
+- Updated locked dependencies, including filelock 4.3.0 and transformers 5.25.0 in the optional semantic stack, and the build tooling for the HUD and extension.
 
-## [1.5.0] — 2026-11-28
+## [1.5.0] — 2026-11-28 (not published; released as part of 1.6.0)
 
 V.I.S.O.R. 1.5.0 adds one-command client setup (`visor install` / `visor uninstall`) and a shareable dependency map (`visor map`), and drops Python 3.10. Upgrade with `uv tool upgrade visor-mcp` or `pip install -U visor-mcp`.
 

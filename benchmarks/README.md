@@ -112,9 +112,9 @@ python benchmarks/retrieval_recall.py
 | Suite | Version | First 3 | First 5 | Whole context |
 | --- | --- | ---: | ---: | ---: |
 | Pilot, 12 tasks | 1.5.0 | 0.40 | 0.51 | 0.76 |
-| Pilot, 12 tasks | Unreleased | 0.54 | 0.71 | 0.88 |
+| Pilot, 12 tasks | 1.6.0 | 0.54 | 0.71 | 0.88 |
 | Adversarial, 4 tasks | 1.5.0 | 0.00 | 0.00 | 0.00 |
-| Adversarial, 4 tasks | Unreleased | 1.00 | 1.00 | 1.00 |
+| Adversarial, 4 tasks | 1.6.0 | 1.00 | 1.00 | 1.00 |
 
 Read these as a regression check, not as evidence that agents fix more bugs. The
 pilot suite indexes this repository, so its numbers move with the code. The
